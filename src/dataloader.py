@@ -5,21 +5,20 @@ import torch
 from torch.utils.data import Dataset
 from datetime import datetime
 
-from IsaacLab.source.isaaclab.isaaclab.sensors.imu import imu_data
-
 class KittiDataset(Dataset):
-    def __init__(self, data_path, seq):
-        self.seq_path = os.path.join(data_path, seq)
+    def __init__(self, ):
+        self.seq_path = os.path.join('data', 'Images', '00')
         self.image_path = os.path.join(self.seq_path, 'image_2')
         self.calib_path = os.path.join(self.seq_path, 'calib.txt')
-        self.poses_path = os.path.join(self.seq_path, 'poses.txt')
+        self.poses_path = os.path.join('data', 'Poses', '00.txt')
+        self.imu_times_path = os.path.join('data', 'oxts', 'timestamps.txt')
         
         self.images = sorted(os.listdir(self.image_path))
 
         self.K = self._load_calib(self.calib_path)
         self.poses = self._load_poses(self.poses_path)
         
-        with open(os.path.join(self.seq_path, 'oxts', 'timestamps.txt'), 'r') as f:
+        with open(os.path.join('data', 'oxts', 'timestamps.txt'), 'r') as f:
             self.times = f.readlines()
          
     def __len__(self):
@@ -28,7 +27,8 @@ class KittiDataset(Dataset):
         img_file = os.path.join(self.image_path, self.images[idx])
         img = cv2.imread(img_file)
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        img_tensor = torch.from_numpy(img).flaot() / 255.0
+        img_tensor = torch.from_numpy(img).float() / 255.0
+        img_tensor = img_tensor.permute(2, 0, 1)
         img_tensor = img_tensor.unsqueeze(0)
         
         sample = {
@@ -60,31 +60,37 @@ class KittiDataset(Dataset):
     def _parse_time(self, line):
         line = line.strip()
         date, nano = line.split('.')
-        micro = int(nano[:6])
+        micro = nano[:6]
         time_stamp = f"{date}.{micro}"
         dt_obj = datetime.strptime(time_stamp, '%Y-%m-%d %H:%M:%S.%f')
         return dt_obj
 
     def parse_imu(self, idx):
-        oxts_file = os.path.join(self.seq_path, 'oxts', f"{idx:010d}.txt")
+        oxts_file = os.path.join('data', 'oxts', 'data', f"{idx:010d}.txt")
         with open(oxts_file, 'r') as f:
             line = f.readline().split()
             data = [float(val) for val in line]
-            accel_data = np.array([
-                data[11], data[12], data[13]
+            ax_imu, ay_imu, az_imu = data[11], data[12], data[13]
+            acc_cam = np.array([-ay_imu, -az_imu, ax_imu])
+            wx_imu, wy_imu, wz_imu = data[17], data[18], data[19]
+            gyro_cam = np.array([
+                -wy_imu,
+                -wz_imu,
+                 wx_imu
             ])
             
-            gyro_data = np.array([
-                data[17], data[18], data[19]
-            ])
+            imu_data = np.concatenate([acc_cam, gyro_cam])
 
         
         if idx < len(self.times) - 1:
             t_curr = self._parse_time(self.times[idx])
             t_next = self._parse_time(self.times[idx + 1])
-            dt = (t_next - t_curr)
+            dt = (t_next - t_curr).total_seconds()
+            if dt <= 0:
+                print(f"Warning: dt={dt} at frame {idx}. Forcing to 0.1s")
+                dt = 0.1
         else:
             dt = 0.1
-        return accel_data, gyro_data, dt
+        return imu_data , dt
         
         
